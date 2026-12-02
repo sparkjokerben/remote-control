@@ -247,4 +247,4 @@ TARO_APP_DOMAIN=example.com pnpm --dir apps/miniprogram build:weapp
 
 ## 9. 公开仓库与自动同步
 
-`tools/public-remote-control/sync.sh` 把 `packages/remote-control`（排除 `node_modules/lib/release/.release-check`）、`tools/public-remote-control`（排除 `sync.sh`）与本文件全量同步到公开仓；公开仓 `.git` 保留，其余覆盖。版本取生产 tag；本次协议 v2 为破坏性变更，发布 `v0.2.0`。公开仓 Release 资产名固定 `remote-control.tgz`，并同步 `awesome-entry.yml`。
+`tools/public-remote-control/sync.sh` 把 `packages/remote-control`（排除 `node_modules/lib/release/.release-check`）、`tools/public-remote-control`（排除 `sync.sh`）与本文件全量同步到公开仓；公开仓 `.git` 保留，其余覆盖。插件版本跟随主版本、不单独编号：发版前把 `packages/remote-control/package.json` 的 `version` 改成与生产 tag 一致（当前为 `1.2.0`），`sync.sh` 不一致会失败；公开包版本取生产 tag。公开仓 Release 资产名固定 `remote-control.tgz`，并同步 `awesome-entry.yml`。

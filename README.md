@@ -76,7 +76,7 @@ pnpm --filter @gooftoken/remote-control run pack:release
 
 ## 开源发布
 
-本包不依赖任何私有 workspace 包，可整体复制到独立公开仓库发布。GoofToken 的发布由生产 tag 驱动：`vX.Y.Z` 会同步本包并写入 `version = X.Y.Z`，公开仓随后创建同名 Release。
+本包不依赖任何私有 workspace 包，可整体复制到独立公开仓库发布。插件版本**跟随主版本**，不单独编号：发版前把本包 `package.json` 的 `version` 改成与生产 tag 一致（如 `v1.2.0` → `1.2.0`），`tools/public-remote-control/sync.sh` 会校验，不一致直接失败。GoofToken 的发布由生产 tag 驱动：`vX.Y.Z` 会同步本包并写入 `version = X.Y.Z`，公开仓随后创建同名 Release。
 
 1. 公开仓库根目录放置本包内容（或 `packages/remote-control` 子目录），添加 GitHub topic `dsh-plugin`，仓库需满 1 天。
 2. `pnpm install && pnpm run build && pnpm run pack:release`，把 `release/remote-control.tgz` 上传到 GitHub Release（资产名不带版本号）。
