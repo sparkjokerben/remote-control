@@ -9,7 +9,7 @@
 | `packages/remote-control` | 开源 `dsh` 插件（MIT，零私有依赖）。Host 端负责 OIDC、隧道、按 session 共享、宿主级 E2EE、WebUI 全量反向代理与可选的数据面 E2EE；`src/crypto/**` 为纯 TS E2EE，供插件与小程序共享；`src/client/**` 只注册 `/remote` 的弹出式命令菜单与结果弹层 |
 | `apps/api` | 订阅配额、OIDC 客户端种子、E2EE 公钥库、BFF 签名接口、插件目录 API |
 | `apps/web` | `/plugins` 公开下载页、`/admin/plugin-catalog` 管理页、档位与运行时配置表单 |
-| `apps/miniprogram-bff` | 单实例隧道中继、E2EE 控制消息盲转、WebUI 全量反向代理、微信订阅消息、`MP_verify_*.txt` |
+| `apps/miniprogram-bff` | 单实例隧道中继、E2EE 控制消息盲转、WebUI 全量反向代理、微信订阅消息、微信业务域名校验文件 |
 | `apps/miniprogram` | 底部「远控」tab（`pages/remote`）列出已登录宿主与其共享 session；`subpackages/remote/pages/webui` 用 `web-view` 直接加载宿主 dsh WebUI |
 
 约束：插件必须可脱离本仓库独立开源发布——不导入任何 `@gooftoken/*` 包，依赖只用已发布的 npm 包，域名/中继地址全部来自插件配置。
@@ -171,7 +171,7 @@ type EncryptedNodeMessage =
 | `GET /dsh/:nodeId/*`（含 WSS） | `goof_dsh_sess` Cookie 或 `?ticket=` | WebUI 全量反向代理：HTML/JS/CSS、REST、WS、二进制 |
 | `GET /dsh-tunnel/connect` | 插件 `at_` + 子协议 v2 | 插件隧道 |
 | `GET /dsh-tunnel/quota` | 插件 `at_` | 返回 `tier_code`、`max_sessions`、`used_sessions`；插件在 `/remote on` 前调用，仅作预检查（服务端在隧道 hello/state.sync 强制） |
-| `GET /MP_verify_:rest` | 无 | 微信业务域名校验文件 |
+| `GET /<微信校验文件名>` | 无 | 微信业务域名校验文件；按完整文件名匹配 |
 
 Cookie：`goof_dsh_sess`，`Path=/dsh/<nodeId>/; HttpOnly; Secure; SameSite=Lax; Max-Age=7200`。launch ticket 60 秒一次性；WS ticket 30 秒一次性。BFF 为单实例内存 Hub/Ticket。
 
