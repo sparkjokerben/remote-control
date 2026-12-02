@@ -49,6 +49,38 @@ function buildTypes(): Promise<void> {
   return typesPromise
 }
 
+/**
+ * dsh 把各包 client 产物拼进同一段脚本，必须包进 __ModuleLoader__ 的工厂作用域，
+ * 否则顶层 `let react` 等声明会与其它包冲突（Identifier 'react' has already been declared）。
+ * 同时保留 Node 直接 require 的入口，供发布冒烟与测试使用。
+ */
+async function wrapClientBundle(): Promise<void> {
+  const clientPath = join(libDir, 'client.cjs')
+  const source = await fs.readFile(clientPath, 'utf8')
+  if (source.includes('__ModuleLoader__')) return
+  const wrapped = `(function (factory) {
+  if (typeof window !== "undefined" && window.__ModuleLoader__ && typeof window.__ModuleLoader__.load === "function") {
+    window.__ModuleLoader__.load({ id: "@gooftoken/remote-control", factory: function (require) { return factory(require) } });
+    return;
+  }
+  var exported = factory(require);
+  module.exports = exported;
+  module.exports.apply = exported.apply;
+  module.exports.inject = exported.inject;
+  module.exports.name = exported.name;
+  module.exports.default = exported.default;
+  module.exports.CONTROL_ENDPOINT = exported.CONTROL_ENDPOINT;
+  module.exports.RemoteAction = exported.RemoteAction;
+})(function (require) {
+  var module = { exports: {} };
+  var exports = module.exports;
+${source}
+  return module.exports;
+});
+`
+  await fs.writeFile(clientPath, wrapped, 'utf8')
+}
+
 export default defineConfig([
   {
     entry: { index: 'src/index.ts' },
@@ -74,6 +106,9 @@ export default defineConfig([
     deps: { neverBundle: ['react'] },
     outExtensions: () => ({ js: '.cjs' }),
     hooks: { 'build:prepare': cleanLib },
-    onSuccess: buildTypes,
+    onSuccess: async () => {
+      await wrapClientBundle()
+      await buildTypes()
+    },
   },
 ])

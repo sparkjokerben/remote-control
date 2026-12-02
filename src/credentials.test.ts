@@ -98,6 +98,28 @@ describe('file credential store', () => {
     expect(state.pins['peer-7']).toBe('hash-7')
   })
 
+  it('persists and clears a custom host name', async () => {
+    const store = createCredentialStore(fakeContext(undefined), LOG)
+    await store.saveNodeName('我的 Mac')
+    expect((await store.load()).nodeName).toBe('我的 Mac')
+    await store.saveNodeName(undefined)
+    expect((await store.load()).nodeName).toBeUndefined()
+  })
+
+  it('rejects a blank or non-string host name as corrupt', async () => {
+    const path = join(home, 'gooftoken-remote.json')
+    await writeFile(path, JSON.stringify({ pins: {}, nodeName: 42 }), 'utf8')
+    await expect(createCredentialStore(fakeContext(undefined), LOG).load()).rejects.toMatchObject({
+      name: 'CredentialStoreError',
+      code: 'REMOTE_CREDENTIALS_CORRUPT',
+    })
+    await writeFile(path, JSON.stringify({ pins: {}, nodeName: '   ' }), 'utf8')
+    await expect(createCredentialStore(fakeContext(undefined), LOG).load()).rejects.toMatchObject({
+      name: 'CredentialStoreError',
+      code: 'REMOTE_CREDENTIALS_CORRUPT',
+    })
+  })
+
   it('rejects a corrupt document instead of treating it as empty', async () => {
     await writeFile(join(home, 'gooftoken-remote.json'), '{not json', 'utf8')
     const store = createCredentialStore(fakeContext(undefined), LOG)
@@ -145,6 +167,28 @@ describe('credentials service store', () => {
     expect(calls).toContain('read:remote-control/state')
     await store.clear()
     expect(record).toBeUndefined()
+  })
+
+  it('round-trips the host name through the credentials record', async () => {
+    let record: unknown
+    const provider = {
+      async readRecord() {
+        return record
+      },
+      async modifyRecord(_key: string, mutate: (current: unknown) => Promise<unknown>) {
+        record = await mutate(record)
+        return record
+      },
+      async deleteRecord() {
+        record = undefined
+      },
+    }
+    const store = createCredentialStore(fakeContext(provider), LOG)
+    await store.saveNodeName('dev-box')
+    expect(record).toMatchObject({ kind: 'grant', payload: { nodeName: 'dev-box' } })
+    expect((await store.load()).nodeName).toBe('dev-box')
+    await store.saveNodeName(undefined)
+    expect((await store.load()).nodeName).toBeUndefined()
   })
 
   it('rejects a foreign record tag', async () => {

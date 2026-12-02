@@ -16,11 +16,11 @@ const OK: RemoteCommandResult = { kind: 'success', text: 'ok' }
 function harness(overrides: Partial<RemoteCommandController> = {}) {
   const controller: RemoteCommandController = {
     session: vi.fn(async () => OK),
-    webui: vi.fn(async () => OK),
-    stop: vi.fn(async () => OK),
     status: vi.fn(async () => OK),
     approve: vi.fn(async () => OK),
     reset: vi.fn(async () => OK),
+    name: vi.fn(async () => OK),
+    hostName: vi.fn(async () => 'DeepSeek Harness'),
     login: vi.fn(async () => OK),
     logout: vi.fn(async () => OK),
     ...overrides,
@@ -28,12 +28,24 @@ function harness(overrides: Partial<RemoteCommandController> = {}) {
   let handler:
     | ((invocation: { agent?: { id: unknown }; rawInput: string }) => Promise<RemoteCommandResult>)
     | undefined
+  let definition:
+    | {
+        name: string
+        description: string
+        input?: { hint: string }
+        handler: (invocation: { agent?: { id: unknown }; rawInput: string }) => Promise<RemoteCommandResult>
+      }
+    | undefined
   const unregister = vi.fn()
   const commands = {
-    register(definition: {
+    register(registered: {
+      name: string
+      description: string
+      input?: { hint: string }
       handler: (invocation: { agent?: { id: unknown }; rawInput: string }) => Promise<RemoteCommandResult>
     }) {
-      handler = definition.handler
+      definition = registered
+      handler = registered.handler
       return unregister
     },
   }
@@ -43,6 +55,7 @@ function harness(overrides: Partial<RemoteCommandController> = {}) {
   const dispose = registerRemoteCommand(ctx, controller, LOG)
   return {
     controller,
+    definition: () => definition,
     dispose,
     unregister,
     run: (rawInput: string, id: unknown = 'session-1') =>
@@ -51,40 +64,31 @@ function harness(overrides: Partial<RemoteCommandController> = {}) {
 }
 
 describe('/remote command', () => {
-  it('toggles the current session by default and with off/stop', async () => {
+  it('advertises the single-form arguments so the client claims input', () => {
+    const harnessed = harness()
+    expect(harnessed.definition()?.name).toBe('remote')
+    expect(harnessed.definition()?.input?.hint).toContain('on')
+    expect(harnessed.definition()?.input?.hint).toContain('off')
+    expect(harnessed.definition()?.input?.hint).toContain('approve')
+    expect(harnessed.definition()?.input?.hint).toContain('name')
+    expect(harnessed.definition()?.input?.hint).not.toContain('stop')
+    expect(harnessed.definition()?.input?.hint).not.toContain('webui')
+  })
+
+  it('toggles the current session by default and with on/off', async () => {
     const harnessed = harness()
     expect((await harnessed.run('')).kind).toBe('success')
     expect(harnessed.controller.session).toHaveBeenCalledWith('session-1', true)
 
-    await harnessed.run(' session ')
+    await harnessed.run(' on ')
     expect(harnessed.controller.session).toHaveBeenLastCalledWith('session-1', true)
 
-    await harnessed.run('session off')
-    expect(harnessed.controller.session).toHaveBeenLastCalledWith('session-1', false)
-
-    await harnessed.run('session stop')
+    await harnessed.run('off')
     expect(harnessed.controller.session).toHaveBeenLastCalledWith('session-1', false)
   })
 
-  it('rejects unknown arguments and missing sessions', async () => {
+  it('routes status, approve, reset, login and logout', async () => {
     const harnessed = harness()
-    expect((await harnessed.run('session maybe')).kind).toBe('error')
-    expect((await harnessed.run('webui maybe')).kind).toBe('error')
-    expect((await harnessed.run('nope')).kind).toBe('error')
-    expect((await harnessed.run('', null)).kind).toBe('error')
-    expect(harnessed.controller.session).not.toHaveBeenCalled()
-  })
-
-  it('routes webui, stop, status, login, logout', async () => {
-    const harnessed = harness()
-    await harnessed.run('webui')
-    expect(harnessed.controller.webui).toHaveBeenLastCalledWith(true)
-    await harnessed.run('webui off')
-    expect(harnessed.controller.webui).toHaveBeenLastCalledWith(false)
-
-    await harnessed.run('stop')
-    expect(harnessed.controller.stop).toHaveBeenCalledTimes(1)
-
     await harnessed.run('status')
     expect(harnessed.controller.status).toHaveBeenCalledTimes(1)
 
@@ -93,6 +97,10 @@ describe('/remote command', () => {
     expect((await harnessed.run('approve')).kind).toBe('error')
     expect(harnessed.controller.approve).toHaveBeenCalledTimes(1)
 
+    await harnessed.run('reset mp-key')
+    expect(harnessed.controller.reset).toHaveBeenLastCalledWith('mp-key')
+    expect((await harnessed.run('reset')).kind).toBe('error')
+
     await harnessed.run('login')
     expect(harnessed.controller.login).toHaveBeenLastCalledWith(undefined)
     await harnessed.run('login http://127.0.0.1:9/callback?code=x&state=y')
@@ -100,6 +108,26 @@ describe('/remote command', () => {
 
     await harnessed.run('logout')
     expect(harnessed.controller.logout).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes the host name command with and without a value', async () => {
+    const harnessed = harness()
+    await harnessed.run('name 我的 Mac')
+    expect(harnessed.controller.name).toHaveBeenLastCalledWith('我的 Mac')
+    await harnessed.run('name')
+    expect(harnessed.controller.name).toHaveBeenLastCalledWith(undefined)
+    await harnessed.run('name reset')
+    expect(harnessed.controller.name).toHaveBeenLastCalledWith('reset')
+  })
+
+  it('rejects unknown arguments and missing sessions', async () => {
+    const harnessed = harness()
+    expect((await harnessed.run('maybe')).kind).toBe('error')
+    expect((await harnessed.run('stop')).kind).toBe('error')
+    expect((await harnessed.run('on extra')).kind).toBe('error')
+    expect((await harnessed.run('off extra')).kind).toBe('error')
+    expect((await harnessed.run('', null)).kind).toBe('error')
+    expect(harnessed.controller.session).not.toHaveBeenCalled()
   })
 
   it('turns controller exceptions into error results and unregisters', async () => {

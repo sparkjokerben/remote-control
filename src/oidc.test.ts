@@ -13,6 +13,7 @@ const CONFIG: ResolvedConfig = {
   nodeName: 'test-node',
   notifyOnTurnEnd: true,
   notifyOnApproval: true,
+  webuiE2ee: false,
 }
 
 const LOG: Logger = {
@@ -33,6 +34,10 @@ function memoryStore(initial: PersistedState = { pins: {} }): CredentialStore & 
     },
     async saveIdentity(identity: DeviceIdentity) {
       store.state.identity = structuredClone(identity)
+    },
+    async saveNodeName(nodeName: string | undefined) {
+      if (nodeName === undefined) delete store.state.nodeName
+      else store.state.nodeName = nodeName
     },
     async setPin(peerId: string, hash: string) {
       store.state.pins[peerId] = hash
@@ -179,6 +184,65 @@ describe('authorization code exchange', () => {
       oauthError: 'invalid_grant',
       status: 400,
     })
+  })
+})
+
+describe('loopback callback page', () => {
+  it('serves the success page and stores the grant after the listener closes', async () => {
+    const store = memoryStore()
+    const fetchMock = tokenFetch({
+      access_token: 'at_http',
+      refresh_token: 'ort_http',
+      token_type: 'Bearer',
+      expires_in: 3600,
+    })
+    const client = makeClient(store, fetchMock)
+    const login = await client.start()
+    const state = stateOf(login.authorizationUrl)
+
+    const response = await fetch(`${login.redirectUri}?code=code-1&state=${state}`)
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain('登录成功')
+    expect(html).toContain('GoofToken')
+    expect(html).toContain('prefers-color-scheme')
+    expect(html).toContain('window.close')
+    expect(html).toContain('https://www.example.com/logo.svg')
+
+    const grant = await login.wait()
+    expect(grant).toMatchObject({ accessToken: 'at_http', refreshToken: 'ort_http' })
+    expect(store.state.grant).toEqual(grant)
+  })
+
+  it('serves a failure page when the state does not match', async () => {
+    const fetchMock = tokenFetch({ access_token: 'at' })
+    const client = makeClient(memoryStore(), fetchMock)
+    const login = await client.start()
+
+    const response = await fetch(`${login.redirectUri}?code=code-1&state=wrong`)
+    expect(response.status).toBe(400)
+    const html = await response.text()
+    expect(html).toContain('授权失败')
+    expect(html).not.toContain('窗口将在')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    login.cancel('cleanup')
+    await expect(login.wait()).rejects.toMatchObject({ code: 'REMOTE_OIDC_CANCELLED' })
+  })
+
+  it('serves a failure page when the token exchange is rejected', async () => {
+    const fetchMock = tokenFetch({ error: 'invalid_grant', error_description: 'bad code' }, 400)
+    const client = makeClient(memoryStore(), fetchMock)
+    const login = await client.start()
+    const state = stateOf(login.authorizationUrl)
+
+    const response = await fetch(`${login.redirectUri}?code=bad&state=${state}`)
+    expect(response.status).toBe(400)
+    const html = await response.text()
+    expect(html).toContain('授权失败')
+    expect(html).toContain('已收到授权，但 dsh 未能完成登录，请返回 dsh 重试。')
+
+    await expect(login.wait()).rejects.toMatchObject({ code: 'REMOTE_OIDC_TOKEN_FAILED' })
   })
 })
 

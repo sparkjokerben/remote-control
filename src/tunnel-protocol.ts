@@ -1,6 +1,7 @@
 /**
  * 隧道协议类型与编解码（契约 §3）：文本帧 JSON + 6 字节二进制头
- * `kind:u8 | flags:u8 | streamId:u32be`，单帧负载 ≤ 64 KiB。
+ * `kind:u8 | flags:u8 | streamId:u32be`，单帧负载 ≤ 64 KiB；WS 消息可用
+ * flags bit0 分片并由接收端重组。
  */
 import type {
   DeviceKeyBundle,
@@ -17,6 +18,8 @@ export interface SessionSummary {
   title: string
   cwd: string
   status: SessionStatus
+  /** 尚未发送首条消息的空白会话不占远控配额。 */
+  blank?: boolean
 }
 
 /** 通用帧外形；所有具名帧都扩展它，便于统一收发。 */
@@ -27,31 +30,37 @@ export interface TunnelFrame {
 
 export interface HelloFrame extends TunnelFrame {
   t: 'hello'
-  proto: 1
+  proto: 2
   nodeId: string
   hostname: string
   platform: string
   dshVersion: string
   pluginVersion: string
-  webUiEnabled: boolean
   sessions: SessionSummary[]
   publicKey: DeviceKeyBundle
+  /** 是否启用 WebUI 数据面 E2EE；小程序据此决定是否在打开 WebUI 前握手取 key。 */
+  e2ee: boolean
 }
 
 export interface HelloAckFrame extends TunnelFrame {
   t: 'hello.ack'
-  proto: 1
+  proto: 2
   nodeId: string
   userId: number
   tierCode: string
-  maxNodes: number
+  /** 账号档位允许的共享会话上限；<=0 表示不限。 */
+  maxSessions: number
+  /** 账号所有在线宿主的共享会话合计。 */
+  usedSessions: number
 }
 
 export interface StateSyncFrame extends TunnelFrame {
   t: 'state.sync'
-  webUiEnabled: boolean
   sessions: SessionSummary[]
   publicKey: DeviceKeyBundle
+  e2ee: boolean
+  /** 宿主显示名；BFF 据此更新小程序列表标题。 */
+  hostname?: string
 }
 
 export interface PingFrame extends TunnelFrame {
@@ -181,10 +190,14 @@ export interface TunnelFrameMap {
 export type AnyTunnelFrame = TunnelFrameMap[keyof TunnelFrameMap]
 export type TunnelTextFrame = AnyTunnelFrame
 
-export const TUNNEL_SUBPROTOCOL = 'gt-remote-tunnel.v1'
+export const TUNNEL_SUBPROTOCOL = 'gt-remote-tunnel.v2'
 export const TUNNEL_CONNECT_PATH = '/dsh-tunnel/connect'
 export const BINARY_HEADER_BYTES = 6
 export const MAX_BINARY_PAYLOAD_BYTES = 64 * 1024
+/** 单条 WS 消息（跨分片重组后）上限，防止分片耗尽内存。 */
+export const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
+/** flags bit0：同一条 WS 消息还有后续分片。 */
+export const BINARY_FLAG_MORE = 0x01
 
 export const BINARY_KIND_HTTP_BODY = 0x01
 export const BINARY_KIND_HTTP_END = 0x02
@@ -201,6 +214,8 @@ export interface BinaryFrame {
   kind: BinaryKind
   streamId: number
   payload: Uint8Array
+  /** 同一条 WS 消息还有后续分片（仅 0x11/0x12）。 */
+  more: boolean
 }
 
 export type TunnelProtocolErrorCode =
@@ -249,9 +264,21 @@ export function decodeTextFrame(text: string): TunnelFrame {
   return frame
 }
 
-export function encodeBinaryFrame(kind: BinaryKind, streamId: number, payload: Uint8Array): Uint8Array {
+function isWsKind(kind: number): boolean {
+  return kind === BINARY_KIND_WS_TEXT || kind === BINARY_KIND_WS_BINARY
+}
+
+export function encodeBinaryFrame(
+  kind: BinaryKind,
+  streamId: number,
+  payload: Uint8Array,
+  more = false,
+): Uint8Array {
   if (!isKnownBinaryKind(kind)) {
     throw new TunnelProtocolError('REMOTE_TUNNEL_UNKNOWN_FRAME_KIND', `unknown tunnel binary kind: ${kind}`)
+  }
+  if (more && !isWsKind(kind)) {
+    throw new TunnelProtocolError('REMOTE_TUNNEL_BAD_BINARY_FRAME', 'only WebSocket frames may be fragmented')
   }
   if (!Number.isInteger(streamId) || streamId <= 0 || streamId > 0xffffffff) {
     throw new TunnelProtocolError('REMOTE_TUNNEL_BAD_BINARY_FRAME', `tunnel streamId is out of range: ${streamId}`)
@@ -267,7 +294,7 @@ export function encodeBinaryFrame(kind: BinaryKind, streamId: number, payload: U
   }
   const frame = new Uint8Array(BINARY_HEADER_BYTES + payload.byteLength)
   frame[0] = kind
-  frame[1] = 0
+  frame[1] = more ? BINARY_FLAG_MORE : 0
   new DataView(frame.buffer, frame.byteOffset, frame.byteLength).setUint32(2, streamId, false)
   frame.set(payload, BINARY_HEADER_BYTES)
   return frame
@@ -282,8 +309,12 @@ export function decodeBinaryFrame(data: Uint8Array): BinaryFrame {
   if (!isKnownBinaryKind(kind)) {
     throw new TunnelProtocolError('REMOTE_TUNNEL_UNKNOWN_FRAME_KIND', `unknown tunnel binary kind: ${kind}`)
   }
-  if (bytes[1] !== 0) {
-    throw new TunnelProtocolError('REMOTE_TUNNEL_BAD_BINARY_FRAME', `tunnel binary flags must be zero, got ${bytes[1]}`)
+  const flags = bytes[1]
+  if (flags !== 0 && flags !== BINARY_FLAG_MORE) {
+    throw new TunnelProtocolError('REMOTE_TUNNEL_BAD_BINARY_FRAME', `tunnel binary flags are invalid: ${flags}`)
+  }
+  if (flags === BINARY_FLAG_MORE && !isWsKind(kind)) {
+    throw new TunnelProtocolError('REMOTE_TUNNEL_BAD_BINARY_FRAME', 'only WebSocket frames may be fragmented')
   }
   const payload = bytes.subarray(BINARY_HEADER_BYTES)
   if (payload.byteLength > MAX_BINARY_PAYLOAD_BYTES) {
@@ -293,5 +324,5 @@ export function decodeBinaryFrame(data: Uint8Array): BinaryFrame {
     )
   }
   const streamId = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(2, false)
-  return { kind, streamId, payload }
+  return { kind, streamId, payload, more: flags === BINARY_FLAG_MORE }
 }

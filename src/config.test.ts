@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { Config, ConfigError, resolveConfig, resolveDomain } from './config'
+import { Config, DEFAULT_NODE_NAME, ConfigError, resolveConfig, resolveDomain } from './config'
 
 function codeOf(fn: () => unknown): string | undefined {
   try {
@@ -12,6 +12,20 @@ function codeOf(fn: () => unknown): string | undefined {
 }
 
 describe('resolveConfig', () => {
+  it('does not expose a whole-machine WebUI switch', () => {
+    const defaults = Config({})
+    expect(defaults).not.toHaveProperty('webui')
+    expect(defaults).not.toHaveProperty('webUiEnabled')
+  })
+
+  it('enables WebUI data-plane E2EE by default and honours the opt-out', () => {
+    expect(Config({}).webuiE2ee).toBe(true)
+    const defaults = resolveConfig({ ...Config({}), domain: 'example.com' })
+    expect(defaults.webuiE2ee).toBe(true)
+    const disabled = resolveConfig({ ...Config({}), domain: 'example.com', webuiE2ee: false })
+    expect(disabled.webuiE2ee).toBe(false)
+  })
+
   it('derives issuer and relay from the deployment domain', () => {
     const resolved = resolveConfig({ ...Config({}), domain: 'gooftoken.com', nodeName: 'dev-box' })
     expect(resolved.issuerUrl).toBe('https://www.gooftoken.com')
@@ -20,6 +34,24 @@ describe('resolveConfig', () => {
     expect(resolved.nodeName).toBe('dev-box')
     expect(resolved.notifyOnTurnEnd).toBe(true)
     expect(resolved.notifyOnApproval).toBe(true)
+  })
+
+  it('defaults the host display name to DeepSeek Harness', () => {
+    expect(DEFAULT_NODE_NAME).toBe('DeepSeek Harness')
+    expect(resolveConfig({ ...Config({}), domain: 'example.com' }).nodeName).toBe('DeepSeek Harness')
+  })
+
+  it('prefers an explicit nodeName over the fallback and the default', () => {
+    const resolved = resolveConfig(
+      { ...Config({}), domain: 'example.com', nodeName: '我的 Mac' },
+      { nodeName: 'fallback-box' },
+    )
+    expect(resolved.nodeName).toBe('我的 Mac')
+  })
+
+  it('uses the fallback nodeName when config.nodeName is empty', () => {
+    const resolved = resolveConfig({ ...Config({}), domain: 'example.com' }, { nodeName: 'fallback-box' })
+    expect(resolved.nodeName).toBe('fallback-box')
   })
 
   it('strips a leading www and trailing slashes in overrides', () => {

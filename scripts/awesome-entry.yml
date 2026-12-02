@@ -5,7 +5,7 @@ url: https://github.com/sparkjokerben/remote-control
 name: sparkjokerben/remote-control
 category: remote
 description:
-  en: Dual-mode remote control for DeepSeek Harness with end-to-end encrypted sessions and full WebUI tunneling to WeChat Mini Programs.
-  zh: 面向 DeepSeek Harness 的双形态远程控制，支持端到端加密会话与小程序 WebUI 反向隧道。
+  en: Per-session remote control for DeepSeek Harness that serves the full WebUI to WeChat Mini Programs through a relay, with optional end-to-end encrypted HTTP/WS payloads.
+  zh: 面向 DeepSeek Harness 的按会话远控：经中继把完整 WebUI 直出到微信小程序，可选端到端加密 HTTP/WS 载荷。
 icon: https://raw.githubusercontent.com/sparkjokerben/remote-control/main/assets/icon-180.png
 tarball: https://github.com/sparkjokerben/remote-control/releases/latest/download/remote-control.tgz

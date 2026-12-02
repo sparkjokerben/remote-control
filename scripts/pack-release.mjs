@@ -20,7 +20,7 @@ if (!process.argv.includes('--skip-build')) {
   run('npm', ['run', 'build'])
 }
 
-for (const file of ['lib/index.js', 'lib/client.cjs', 'lib/index.d.ts', 'lib/client.d.ts']) {
+for (const file of ['lib/index.js', 'lib/client.cjs', 'lib/index.d.ts', 'lib/client.d.ts', 'src/crypto/index.ts']) {
   if (!existsSync(join(packageDir, file))) {
     console.error(`缺少构建产物 ${file}，请先运行 pnpm --filter @gooftoken/remote-control run build`)
     process.exit(1)

@@ -36,6 +36,7 @@ function storeWith(state: PersistedState): CredentialStore {
     },
     async saveGrant() {},
     async saveIdentity() {},
+    async saveNodeName() {},
     async setPin() {},
     async clearPin() {},
     async clear() {},
@@ -50,6 +51,7 @@ function configFor(relayUrl: string): ResolvedConfig {
     nodeName: 'test-node',
     notifyOnTurnEnd: true,
     notifyOnApproval: true,
+    webuiE2ee: false,
   }
 }
 
@@ -96,8 +98,8 @@ describe('tunnel client', () => {
       expect(await ping).toMatchObject({ t: 'ping', ts: 42 })
       expect(statuses).toContain('online')
 
-      tunnel.sendText({ t: 'hello', proto: 1 })
-      expect(await serverFrame).toMatchObject({ t: 'hello', proto: 1 })
+      tunnel.sendText({ t: 'hello', proto: 2 })
+      expect(await serverFrame).toMatchObject({ t: 'hello', proto: 2 })
       expect(serverSocket?.readyState).toBe(WebSocket.OPEN)
     } finally {
       tunnel.dispose()

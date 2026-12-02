@@ -2,8 +2,6 @@
  * 插件配置与地址派生（契约 §6.1）：域名派生 `https://www.<domain>` 与
  * `wss://mp.<domain>`，显式 issuerUrl / relayUrl 优先。
  */
-import { hostname } from 'node:os'
-
 import z from '@deepseek-ai/schemastery'
 
 /** Host 核心各模块共用的日志接口。 */
@@ -18,6 +16,8 @@ export interface Config {
   nodeName?: string
   notifyOnTurnEnd: boolean
   notifyOnApproval: boolean
+  /** WebUI 数据面 E2EE（HTTP body / WS 消息），默认开启；失败回退明文。 */
+  webuiE2ee: boolean
 }
 
 /** Schemastery 配置；字段与 {@link Config} 同名合并（类型 + 值）。 */
@@ -30,6 +30,7 @@ export const Config = z.object({
   nodeName: z.string().default(''),
   notifyOnTurnEnd: z.boolean().default(true),
   notifyOnApproval: z.boolean().default(true),
+  webuiE2ee: z.boolean().default(true),
 })
 
 export interface ResolvedConfig {
@@ -39,7 +40,11 @@ export interface ResolvedConfig {
   nodeName: string
   notifyOnTurnEnd: boolean
   notifyOnApproval: boolean
+  webuiE2ee: boolean
 }
+
+/** 默认宿主显示名；用户可用 `/remote name` 覆盖。 */
+export const DEFAULT_NODE_NAME = 'DeepSeek Harness'
 
 export type ConfigErrorCode =
   | 'REMOTE_CONFIG_MISSING_DOMAIN'
@@ -143,7 +148,7 @@ export function resolveConfig(
   }
 
   const clientId = nonEmpty(config.clientId) ?? 'dsh-remote'
-  const nodeName = nonEmpty(config.nodeName) ?? nonEmpty(fallbacks.nodeName) ?? hostname() ?? 'dsh'
+  const nodeName = nonEmpty(config.nodeName) ?? nonEmpty(fallbacks.nodeName) ?? DEFAULT_NODE_NAME
 
   return {
     issuerUrl,
@@ -152,6 +157,7 @@ export function resolveConfig(
     nodeName,
     notifyOnTurnEnd: config.notifyOnTurnEnd !== false,
     notifyOnApproval: config.notifyOnApproval !== false,
+    webuiE2ee: config.webuiE2ee !== false,
   }
 }
 

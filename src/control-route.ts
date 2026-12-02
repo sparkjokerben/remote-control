@@ -1,23 +1,39 @@
 /**
  * WebUI 控制路由（契约 §6.1）：在 `ctx.webServer` 注册
  * `POST /api/gooftoken-remote/control`（exact）。先用 `ctx.connection.admit`
- * 鉴权，再处理 status / session.toggle / webui.toggle；无 webServer 时静默跳过。
+ * 鉴权，再处理 status / session.toggle / e2ee.approve / e2ee.reject / e2ee.reset /
+ * host.name / login / logout；无 webServer 时静默跳过。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { Context } from '@deepseek-ai/cordis'
 
+import type { RemoteCommandController, RemoteCommandResult } from './controller.js'
 import type { Logger } from './config.js'
+import type { E2eeBridge } from './e2ee-bridge.js'
 import type { SessionBridge } from './session-bridge.js'
-import type { WebUiBridge } from './webui-bridge.js'
 
 export const CONTROL_ROUTE_PATH = '/api/gooftoken-remote/control'
 
-export type ControlAction = 'status' | 'session.toggle' | 'webui.toggle'
+export type ControlAction =
+  | 'status'
+  | 'session.toggle'
+  | 'e2ee.approve'
+  | 'e2ee.reject'
+  | 'e2ee.reset'
+  | 'host.name'
+  | 'login'
+  | 'logout'
 
 export interface ControlRouteDeps {
-  runtime: { session: SessionBridge; webui: WebUiBridge }
+  runtime: { session: SessionBridge; e2ee: E2eeBridge }
+  /** 命令控制器；提供 status/reset/login/logout 等文本结果。 */
+  controller?: RemoteCommandController
   log: Logger
+  /** 当前是否持有登录凭据；菜单据此显示登录或退出。 */
+  loggedIn?: () => boolean | Promise<boolean>
+  /** 状态变化后同步隧道（开启/关闭远控需要建立或断开中继连接）。 */
+  onChanged?: () => void
 }
 
 export type ControlRouteErrorCode =
@@ -26,6 +42,7 @@ export type ControlRouteErrorCode =
   | 'REMOTE_CONTROL_METHOD_NOT_ALLOWED'
   | 'REMOTE_CONTROL_BAD_REQUEST'
   | 'REMOTE_CONTROL_BODY_TOO_LARGE'
+  | 'REMOTE_CONTROL_UNAVAILABLE'
   | 'REMOTE_CONTROL_INTERNAL'
 
 const MAX_BODY_BYTES = 64 * 1024
@@ -93,6 +110,29 @@ function writeJson(res: ServerResponse, status: number, payload: unknown, extra:
   }
 }
 
+/** 把命令控制器的文本结果包装成控制路由响应。 */
+function writeCommandResult(res: ServerResponse, result: RemoteCommandResult): void {
+  if (result.kind === 'error') {
+    writeJson(res, 200, {
+      ok: false,
+      error: { code: 'REMOTE_CONTROL_ACTION_FAILED', message: result.text },
+      data: { text: result.text },
+    })
+    return
+  }
+  writeJson(res, 200, { ok: true, data: { text: result.text } })
+}
+
+function requireController(deps: ControlRouteDeps, res: ServerResponse): RemoteCommandController | undefined {
+  if (deps.controller) return deps.controller
+  writeJson(
+    res,
+    503,
+    errorPayload('REMOTE_CONTROL_UNAVAILABLE', 'remote command controller is unavailable'),
+  )
+  return undefined
+}
+
 function querySessionId(rawUrl: string | undefined): string | undefined {
   try {
     const value = new URL(rawUrl ?? '/', 'http://dsh.invalid').searchParams.get('sessionId')
@@ -138,9 +178,28 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   })
 }
 
-function statusData(deps: ControlRouteDeps, sessionId?: string): Record<string, unknown> {
-  const data: Record<string, unknown> = { webui: deps.runtime.webui.status() }
+async function statusData(deps: ControlRouteDeps, sessionId?: string): Promise<Record<string, unknown>> {
+  const data: Record<string, unknown> = {
+    sessions: deps.runtime.session.shared,
+    safetyNumbers: deps.runtime.e2ee.safetyNumbers(),
+    pendingApprovals: deps.runtime.e2ee.pendingApprovals(),
+    clients: deps.runtime.e2ee.clients(),
+  }
   if (sessionId) data.session = deps.runtime.session.status(sessionId)
+  if (deps.controller) {
+    try {
+      data.hostName = await deps.controller.hostName()
+    } catch {
+      // 读取宿主标题失败不阻塞状态展示。
+    }
+  }
+  if (deps.loggedIn) {
+    try {
+      data.loggedIn = Boolean(await deps.loggedIn())
+    } catch {
+      // 凭据读取失败时由客户端按未登录处理。
+    }
+  }
   return data
 }
 
@@ -171,7 +230,7 @@ async function handleRequest(
   }
 
   if (req.method === 'GET' || req.method === 'HEAD') {
-    writeJson(res, 200, { ok: true, data: statusData(deps, querySessionId(req.url)) })
+    writeJson(res, 200, { ok: true, data: await statusData(deps, querySessionId(req.url)) })
     return
   }
   if (req.method !== 'POST') {
@@ -197,7 +256,13 @@ async function handleRequest(
   switch (action as ControlAction | '') {
     case 'status': {
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : querySessionId(req.url)
-      writeJson(res, 200, { ok: true, data: statusData(deps, sessionId) })
+      const data = await statusData(deps, sessionId)
+      if (deps.controller) {
+        const result = await deps.controller.status()
+        data.text = result.text
+        data.kind = result.kind
+      }
+      writeJson(res, 200, { ok: true, data })
       return
     }
     case 'session.toggle': {
@@ -221,24 +286,88 @@ async function handleRequest(
         return
       }
       writeJson(res, 200, { ok: true, data: { session: deps.runtime.session.status(sessionId) } })
+      deps.onChanged?.()
       return
     }
-    case 'webui.toggle': {
-      const enabled = body.enabled
-      if (typeof enabled !== 'boolean') {
-        writeJson(res, 400, errorPayload('REMOTE_CONTROL_BAD_REQUEST', 'webui.toggle requires enabled'))
+    case 'e2ee.approve': {
+      const safetyNumber = typeof body.safetyNumber === 'string' ? body.safetyNumber.trim() : ''
+      if (!safetyNumber) {
+        writeJson(res, 400, errorPayload('REMOTE_CONTROL_BAD_REQUEST', 'e2ee.approve requires safetyNumber'))
         return
       }
-      const result = await deps.runtime.webui.toggle(enabled)
+      const result = await deps.runtime.e2ee.approve(safetyNumber)
       if (!result.ok) {
         writeJson(res, 200, {
           ok: false,
-          error: { code: 'REMOTE_WEBUI_TOGGLE_FAILED', message: result.error ?? 'webui toggle failed' },
-          data: { webui: deps.runtime.webui.status() },
+          error: { code: 'REMOTE_E2EE_APPROVE_FAILED', message: result.error ?? 'approval failed' },
+          data: { pendingApprovals: deps.runtime.e2ee.pendingApprovals() },
         })
         return
       }
-      writeJson(res, 200, { ok: true, data: { webui: deps.runtime.webui.status() } })
+      writeJson(res, 200, {
+        ok: true,
+        data: { approved: result.approved, pendingApprovals: deps.runtime.e2ee.pendingApprovals() },
+      })
+      return
+    }
+    case 'e2ee.reject': {
+      const safetyNumber = typeof body.safetyNumber === 'string' ? body.safetyNumber.trim() : ''
+      if (!safetyNumber) {
+        writeJson(res, 400, errorPayload('REMOTE_CONTROL_BAD_REQUEST', 'e2ee.reject requires safetyNumber'))
+        return
+      }
+      const result = await deps.runtime.e2ee.reject(safetyNumber)
+      if (!result.ok) {
+        writeJson(res, 200, {
+          ok: false,
+          error: { code: 'REMOTE_E2EE_REJECT_FAILED', message: result.error ?? 'rejection failed' },
+          data: { pendingApprovals: deps.runtime.e2ee.pendingApprovals() },
+        })
+        return
+      }
+      writeJson(res, 200, {
+        ok: true,
+        data: { rejected: result.rejected, pendingApprovals: deps.runtime.e2ee.pendingApprovals() },
+      })
+      return
+    }
+    case 'e2ee.reset': {
+      const value = typeof body.value === 'string' ? body.value.trim() : ''
+      if (!value) {
+        writeJson(res, 400, errorPayload('REMOTE_CONTROL_BAD_REQUEST', 'e2ee.reset requires value'))
+        return
+      }
+      const controller = requireController(deps, res)
+      if (!controller) return
+      writeCommandResult(res, await controller.reset(value))
+      return
+    }
+    case 'host.name': {
+      const title = typeof body.title === 'string' ? body.title.trim() : ''
+      if (!title) {
+        writeJson(res, 400, errorPayload('REMOTE_CONTROL_BAD_REQUEST', 'host.name requires title'))
+        return
+      }
+      const controller = requireController(deps, res)
+      if (!controller) return
+      writeCommandResult(res, await controller.name(title))
+      return
+    }
+    case 'login': {
+      const callbackUrl = typeof body.callbackUrl === 'string' ? body.callbackUrl.trim() : ''
+      const controller = requireController(deps, res)
+      if (!controller) return
+      const result = await controller.login(callbackUrl || undefined)
+      writeCommandResult(res, result)
+      if (result.kind === 'success') deps.onChanged?.()
+      return
+    }
+    case 'logout': {
+      const controller = requireController(deps, res)
+      if (!controller) return
+      const result = await controller.logout()
+      writeCommandResult(res, result)
+      if (result.kind === 'success') deps.onChanged?.()
       return
     }
     default:

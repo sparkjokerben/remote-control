@@ -1,5 +1,5 @@
 /**
- * 中继隧道客户端（契约 §3）：单条出站 WSS，子协议 `gt-remote-tunnel.v1`，
+ * 中继隧道客户端（契约 §3）：单条出站 WSS，子协议 `gt-remote-tunnel.v2`，
  * 指数退避重连（1s..30s 抖动），401 时调用 refreshToken 后重试一次。
  */
 import WebSocket from 'ws'
@@ -29,9 +29,9 @@ export interface Tunnel {
   disconnect(): void
   readonly status: TunnelStatus
   sendText(frame: TunnelFrame): void
-  sendBinary(kind: number, streamId: number, payload: Uint8Array): void
+  sendBinary(kind: number, streamId: number, payload: Uint8Array, more?: boolean): void
   onText(handler: (frame: TunnelFrame) => void): () => void
-  onBinary(handler: (kind: number, streamId: number, payload: Uint8Array) => void): () => void
+  onBinary(handler: (kind: number, streamId: number, payload: Uint8Array, more: boolean) => void): () => void
   /** 状态变化订阅；连接重新建立时宿主借此重发 hello。 */
   onStatus(handler: (status: TunnelStatus) => void): () => void
   /** 取消重连并释放全部句柄与监听。 */
@@ -88,7 +88,7 @@ function toBytes(data: Buffer | ArrayBuffer | Buffer[]): Uint8Array {
 export function createTunnel(deps: TunnelDeps): Tunnel {
   const url = tunnelUrl(deps.config)
   const textHandlers = new Set<(frame: TunnelFrame) => void>()
-  const binaryHandlers = new Set<(kind: number, streamId: number, payload: Uint8Array) => void>()
+  const binaryHandlers = new Set<(kind: number, streamId: number, payload: Uint8Array, more: boolean) => void>()
   const statusHandlers = new Set<(status: TunnelStatus) => void>()
 
   let socket: WebSocket | null = null
@@ -140,7 +140,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       try {
         if (isBinary) {
           const frame = decodeBinaryFrame(toBytes(data))
-          for (const handler of [...binaryHandlers]) handler(frame.kind, frame.streamId, frame.payload)
+          for (const handler of [...binaryHandlers]) handler(frame.kind, frame.streamId, frame.payload, frame.more)
         } else {
           const text = Buffer.from(toBytes(data)).toString('utf8')
           const frame = decodeTextFrame(text)
@@ -157,7 +157,12 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       if (socket !== ws) return
       socket = null
       if (disposed) return
-      deps.log.debug(`tunnel 已断开: ${code} ${reason.toString('utf8')}`)
+      const text = reason.toString('utf8')
+      deps.log.debug(`tunnel 已断开: ${code} ${text}`)
+      // 服务端配额强制的兜底提示：客户端预检查放行但账号已满时才会走到这里。
+      if (code === 4403 && text.includes('session quota')) {
+        deps.log.warn(`中继以会话配额拒绝隧道（${text}）：请 /remote off 关闭部分共享会话后重试。`)
+      }
       setStatus('offline')
       if (wantConnected) scheduleReconnect()
     })
@@ -325,7 +330,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         deps.log.warn(`tunnel 发送文本帧失败: ${(err as Error).message}`)
       }
     },
-    sendBinary(kind, streamId, payload) {
+    sendBinary(kind, streamId, payload, more = false) {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         deps.log.debug('tunnel offline，丢弃二进制帧')
         return
@@ -339,7 +344,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         return
       }
       try {
-        socket.send(encodeBinaryFrame(kind, streamId, payload))
+        socket.send(encodeBinaryFrame(kind, streamId, payload, more))
       } catch (err) {
         deps.log.warn(`tunnel 发送二进制帧失败: ${(err as Error).message}`)
       }

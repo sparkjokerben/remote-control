@@ -33,7 +33,6 @@ function setup(pins: { clientPin?: string; nodePin?: string } = {}) {
   const nodeId = node.bundle.keyId
   const created = createHandshakeInit({
     nodeId,
-    sessionId: 'session-1',
     clientId: 'client-1',
     identity: client,
     nodeKey: node.bundle,
@@ -87,7 +86,6 @@ describe('X3DH handshake', () => {
 
     const client = createRatchet({
       nodeId: clientSession.nodeId,
-      sessionId: clientSession.sessionId,
       senderId: clientSession.sendSenderId,
       peerSenderId: clientSession.recvSenderId,
       sendChainKey: clientSession.sendChainKey,
@@ -95,7 +93,6 @@ describe('X3DH handshake', () => {
     })
     const node = createRatchet({
       nodeId: nodeSession.nodeId,
-      sessionId: nodeSession.sessionId,
       senderId: nodeSession.sendSenderId,
       peerSenderId: nodeSession.recvSenderId,
       sendChainKey: nodeSession.sendChainKey,
@@ -104,6 +101,38 @@ describe('X3DH handshake', () => {
 
     expect(utf8Decode(node.decrypt(client.encrypt('ping')))).toBe('ping')
     expect(utf8Decode(client.decrypt(node.encrypt('pong')))).toBe('pong')
+  })
+
+  it('binds E2EE to the host pair rather than a session', () => {
+    const node = material(28)
+    const client = material(29)
+    const first = createHandshakeInit({
+      nodeId: node.bundle.keyId,
+      clientId: 'client-1',
+      identity: client,
+      nodeKey: node.bundle,
+      rng: createSeededRng(seed(30)),
+    })
+    const second = createHandshakeInit({
+      nodeId: node.bundle.keyId,
+      clientId: 'client-1',
+      identity: client,
+      nodeKey: node.bundle,
+      rng: createSeededRng(seed(31)),
+    })
+    // 两帧只有临时密钥不同：没有 sessionId 参与 transcript。
+    expect(first.init).not.toHaveProperty('sessionId')
+    expect(first.init.nodeId).toBe(node.bundle.keyId)
+    expect(first.init.clientId).toBe('client-1')
+    const one = successful(
+      acceptHandshakeInit({ nodeId: node.bundle.keyId, init: first.init, identity: node, rng: createSeededRng(seed(32)) }),
+    )
+    const two = successful(
+      acceptHandshakeInit({ nodeId: node.bundle.keyId, init: second.init, identity: node, rng: createSeededRng(seed(33)) }),
+    )
+    expect(one.ack).not.toHaveProperty('sessionId')
+    expect(one.session.safetyNumber).toBe(two.session.safetyNumber)
+    expect(one.session.safetyNumber).toBe(safetyNumber(bundleHash(node.bundle), bundleHash(client.bundle)))
   })
 
   it('rejects a tampered init signature', () => {
@@ -157,13 +186,13 @@ describe('X3DH handshake', () => {
     expect(wrongClient.ok).toBe(false)
     if (!wrongClient.ok) expect(wrongClient.error.code).toBe('INVALID_SIGNATURE')
 
-    const wrongVersion = completeHandshake(created.context, { ...ack, v: 2 } as unknown as HandshakeAck)
+    const wrongVersion = completeHandshake(created.context, { ...ack, v: 1 } as unknown as HandshakeAck)
     expect(wrongVersion.ok).toBe(false)
     if (!wrongVersion.ok) expect(wrongVersion.error.code).toBe('UNSUPPORTED_VERSION')
 
     const oldVersion = acceptHandshakeInit({
       nodeId: node.bundle.keyId,
-      init: { ...created.init, v: 2 } as unknown as HandshakeInit,
+      init: { ...created.init, v: 1 } as unknown as HandshakeInit,
       identity: node,
       rng: createSeededRng(seed(6)),
     })
@@ -203,7 +232,6 @@ describe('X3DH handshake', () => {
     try {
       createHandshakeInit({
         nodeId: 'relay-chosen-node',
-        sessionId: 'session-1',
         clientId: 'client-1',
         identity: client,
         nodeKey: node.bundle,
@@ -223,7 +251,6 @@ describe('TOFU pinning', () => {
     const client = material(11)
     const init = createHandshakeInit({
       nodeId: node.bundle.keyId,
-      sessionId: 'session-1',
       clientId: 'client-1',
       identity: client,
       nodeKey: node.bundle,
@@ -248,7 +275,6 @@ describe('TOFU pinning', () => {
       nodeId: node.bundle.keyId,
       init: createHandshakeInit({
         nodeId: node.bundle.keyId,
-        sessionId: 'session-1',
         clientId: 'client-1',
         identity: oldClient,
         nodeKey: node.bundle,
@@ -262,7 +288,6 @@ describe('TOFU pinning', () => {
       nodeId: node.bundle.keyId,
       init: createHandshakeInit({
         nodeId: node.bundle.keyId,
-        sessionId: 'session-1',
         clientId: 'client-1',
         identity: newClient,
         nodeKey: node.bundle,
@@ -284,7 +309,6 @@ describe('TOFU pinning', () => {
     try {
       createHandshakeInit({
         nodeId: node.bundle.keyId,
-        sessionId: 'session-1',
         clientId: 'client-1',
         identity: client,
         nodeKey: node.bundle,

@@ -1,6 +1,7 @@
 /**
- * 对称 HKDF 棘轮 + ChaCha20-Poly1305（契约 §2.4）。
- * 发送/接收链各自推进 seq；接收端缓存至多 256 个跳过消息密钥，回退与越界直接拒绝。
+ * 对称 HKDF 棘轮 + ChaCha20-Poly1305（契约 §2.4）。棘轮的作用域是整个宿主：
+ * 一对「节点 × 客户端」只维护一条棘轮，与会话无关。发送/接收链各自推进 seq；
+ * 接收端缓存至多 256 个跳过消息密钥，回退与越界直接拒绝。
  */
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
@@ -37,14 +38,13 @@ export const MAX_SKIPPED_MESSAGE_KEYS = 256
 
 const RATCHET_INFO = 'gt-remote-ratchet-v1'
 const NONCE_INFO = 'gt-remote-nonce-v1'
-const AAD_PREFIX = 'gt-remote-aad-v1'
+const AAD_PREFIX = 'gt-remote-aad-v2'
 const CHAIN_KEY_LENGTH = 32
 const NONCE_LENGTH = 12
 const TAG_LENGTH = 16
 
 export interface RatchetOptions {
   nodeId: string
-  sessionId: string
   senderId: string
   peerSenderId: string
   sendChainKey: Uint8Array
@@ -126,7 +126,6 @@ function parseFrame(frame: EncryptedFrame): { seq: number; nonce: Uint8Array; ct
 
 export function createRatchet(options: RatchetOptions): RatchetSession {
   const nodeId = assertIdentifier(options.nodeId, 'nodeId')
-  const sessionId = assertIdentifier(options.sessionId, 'sessionId')
   const senderId = assertIdentifier(options.senderId, 'senderId')
   const peerSenderId = assertIdentifier(options.peerSenderId, 'peerSenderId')
   if (senderId === peerSenderId) {
@@ -139,8 +138,7 @@ export function createRatchet(options: RatchetOptions): RatchetSession {
   let recvSeq = 1
   const skippedMessageKeys = new Map<number, Uint8Array>()
 
-  const aadFor = (id: string, seq: number): Uint8Array =>
-    utf8Encode(`${AAD_PREFIX}|${nodeId}|${sessionId}|${id}|${seq}`)
+  const aadFor = (id: string, seq: number): Uint8Array => utf8Encode(`${AAD_PREFIX}|${nodeId}|${id}|${seq}`)
 
   function encrypt(plaintext: Uint8Array | string): EncryptedFrame {
     let data: Uint8Array

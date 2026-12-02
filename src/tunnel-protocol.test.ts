@@ -6,6 +6,7 @@ import {
   BINARY_KIND_WS_BINARY,
   BINARY_KIND_WS_TEXT,
   MAX_BINARY_PAYLOAD_BYTES,
+  TUNNEL_SUBPROTOCOL,
   decodeBinaryFrame,
   decodeTextFrame,
   encodeBinaryFrame,
@@ -23,6 +24,10 @@ function codeOf(fn: () => unknown): string | undefined {
 }
 
 describe('tunnel text frames', () => {
+  it('uses the v2 subprotocol', () => {
+    expect(TUNNEL_SUBPROTOCOL).toBe('gt-remote-tunnel.v2')
+  })
+
   it('round-trips JSON frames', () => {
     const frame = { t: 'ping', ts: 1234 }
     expect(decodeTextFrame(encodeTextFrame(frame))).toEqual(frame)
@@ -42,7 +47,20 @@ describe('tunnel binary frames', () => {
     const decoded = decodeBinaryFrame(encoded)
     expect(decoded.kind).toBe(BINARY_KIND_HTTP_BODY)
     expect(decoded.streamId).toBe(0x01020304)
+    expect(decoded.more).toBe(false)
     expect([...decoded.payload]).toEqual([0xaa, 0xbb])
+  })
+
+  it('marks WebSocket message continuations and rejects HTTP fragmentation', () => {
+    const encoded = encodeBinaryFrame(BINARY_KIND_WS_TEXT, 5, new Uint8Array([1]), true)
+    expect(encoded[1]).toBe(0x01)
+    expect(decodeBinaryFrame(encoded).more).toBe(true)
+    expect(codeOf(() => encodeBinaryFrame(BINARY_KIND_HTTP_BODY, 1, new Uint8Array(), true))).toBe(
+      'REMOTE_TUNNEL_BAD_BINARY_FRAME',
+    )
+    expect(codeOf(() => decodeBinaryFrame(new Uint8Array([0x12, 0x81, 0, 0, 0, 1])))).toBe(
+      'REMOTE_TUNNEL_BAD_BINARY_FRAME',
+    )
   })
 
   it('supports all four kinds and empty payloads', () => {

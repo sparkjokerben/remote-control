@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 发布产物冒烟：按包导出真实加载 client 入口（require + import），
- * 断言 apply/default 可调用且能注册两个插槽。需先 build。
+ * 断言 apply/default 可调用、导出 RemoteAction、注册 /remote 弹出菜单与结果弹层。需先 build。
  */
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -26,31 +26,57 @@ function assertLoadable(mod, source) {
   check(typeof mod.apply === 'function', `${source}: apply 可调用`)
   check(typeof mod.default?.apply === 'function', `${source}: default.apply 可调用`)
   check(mod.name === 'remote-control-client', `${source}: name 正确`)
+  check(typeof mod.RemoteAction === 'function', `${source}: 导出 RemoteAction`)
 }
 
 function fakeContext() {
-  const registered = []
+  const slots = []
+  const decorations = []
+  const scope = {
+    commandUi: {
+      decorate(decoration) {
+        decorations.push(decoration)
+        return () => undefined
+      },
+    },
+    slots: {
+      inject(_name, callback) {
+        callback()
+      },
+      register(options, component) {
+        slots.push({ options, component })
+      },
+    },
+    effect(run) {
+      run()
+    },
+  }
   return {
-    registered,
+    slots,
+    decorations,
     ctx: {
-      slots: {
-        inject(_name, callback) {
-          callback()
-        },
-        register(options, component) {
-          registered.push({ options, component })
-        },
+      inject(_deps, callback) {
+        callback(scope)
       },
     },
   }
 }
 
 function assertApplies(apply, source) {
-  const { ctx, registered } = fakeContext()
+  const { ctx, slots, decorations } = fakeContext()
   apply(ctx)
-  check(registered.length === 2, `${source}: 注册两个插槽`)
+  // 客户端注册结果弹层、宿主级 E2EE 配对弹层与侧栏远控标记；会话头部按钮已移除。
+  check(decorations.length === 1, `${source}: 只注册一个命令菜单`)
+  check(decorations[0]?.name === 'remote', `${source}: 菜单挂在 /remote 命令上`)
+  check(decorations[0]?.ui?.kind === 'popupSelect', `${source}: 菜单类型为 popupSelect`)
+  check(slots.length === 4, `${source}: 注册结果弹层、配对弹层与两处远控标记`)
+  const slotIds = slots.map((entry) => entry.options?.id)
+  check(slotIds.includes('gooftoken-remote-result'), `${source}: 注册 shell.overlay 结果弹层`)
+  check(slotIds.includes('gooftoken-remote-pairing'), `${source}: 注册宿主级配对弹层`)
+  check(slotIds.includes('gooftoken-remote-shared'), `${source}: 注册会话行尾远控标记`)
+  check(slotIds.includes('gooftoken-remote-shared-hover'), `${source}: 注册会话悬停卡片远控标记`)
   check(
-    registered.every((entry) => typeof entry.component === 'function'),
+    slots.every((entry) => typeof entry.component === 'function'),
     `${source}: 插槽组件为函数`,
   )
 }

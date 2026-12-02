@@ -6,4 +6,4 @@ Please report security issues privately via GitHub's **Security → Report a vul
 
 ## Scope
 
-The plugin handles E2EE keys and remote session data. Reports about key handling, TOFU approval, replay protection, or the WebUI tunnel are especially welcome. Credentials and private keys never leave the host; the relay only forwards ciphertext for session remote control.
+The plugin handles host-level E2EE keys, per-session sharing and the WebUI proxy. Reports about key handling, TOFU approval, replay protection, session access control, URL normalization, or the WebUI tunnel are especially welcome. Credentials and private keys never leave the host. When the optional WebUI data-plane E2EE is enabled, the relay only forwards ciphertext for HTTP bodies and WebSocket messages; the initial HTML/JS/CSS and injected shim are still served by the relay and are not protected against an actively malicious relay.

@@ -4,9 +4,10 @@
  * 无头环境不阻塞命令，用户可粘贴完整回调 URL 完成登录。
  */
 import { createHash } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
+import { renderCallbackPage } from './callback-page.js'
 import type { Logger, ResolvedConfig } from './config.js'
 import type { CredentialStore, Grant } from './credentials.js'
 import { systemRng, type Rng } from './crypto/index.js'
@@ -233,9 +234,6 @@ function parseCallback(input: string): URLSearchParams {
   return url.searchParams
 }
 
-const CALLBACK_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>GoofToken</title></head>
-<body style="font-family:system-ui,sans-serif;padding:2rem">授权已收到，可以返回 dsh。</body></html>`
-
 export function createOidcClient(deps: OidcDeps): OidcClient {
   const fetchImpl = deps.fetch ?? globalThis.fetch
   const rng = deps.rng ?? systemRng
@@ -244,6 +242,15 @@ export function createOidcClient(deps: OidcDeps): OidcClient {
   const requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   const tokenEndpoint = `${baseUrl(deps.config.issuerUrl)}${TOKEN_PATH}`
   const revokeEndpoint = `${baseUrl(deps.config.issuerUrl)}${REVOKE_PATH}`
+  let issuerOrigin: string | undefined
+  try {
+    issuerOrigin = new URL(baseUrl(deps.config.issuerUrl)).origin
+  } catch {
+    issuerOrigin = undefined
+  }
+  const logoUrl = issuerOrigin ? `${issuerOrigin}/logo.svg` : undefined
+  const imgSources = issuerOrigin ? `${issuerOrigin} data:` : 'data:'
+  const callbackCsp = `default-src 'none'; img-src ${imgSources}; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
 
   let current: OidcLogin | null = null
   let refreshInFlight: Promise<Grant | null> | null = null
@@ -308,12 +315,13 @@ export function createOidcClient(deps: OidcDeps): OidcClient {
         clearTimeout(timeout)
         timeout = undefined
       }
-      if (server) {
-        const active = server
-        server = undefined
-        active.close()
-        active.closeAllConnections()
-      }
+      if (!server) return
+      const active = server
+      server = undefined
+      active.close()
+      // 回调响应可能还在等待 token 交换：给写响应留出时间，再强制断开。
+      const force = setTimeout(() => active.closeAllConnections(), 2000)
+      force.unref?.()
     }
 
     function settleGrant(grant: Grant): void {
@@ -339,7 +347,7 @@ export function createOidcClient(deps: OidcDeps): OidcClient {
       const error = readString(params.get('error'))
       if (error) {
         const description = readString(params.get('error_description'))
-        // 先让 HTTP 处理器写完响应，再结束登录等待。
+        // 异步回调处理器会 await waiting 拿到失败并返回失败页。
         queueMicrotask(() => {
           settleError(
             new OidcError(
@@ -367,7 +375,27 @@ export function createOidcClient(deps: OidcDeps): OidcClient {
       })
     }
 
-    server = createServer((request, response) => {
+    function writePage(response: ServerResponse, status: number, html: string): void {
+      try {
+        response.statusCode = status
+        response.setHeader('content-type', 'text/html; charset=utf-8')
+        response.setHeader('cache-control', 'no-store')
+        response.setHeader('x-content-type-options', 'nosniff')
+        response.setHeader('referrer-policy', 'no-referrer')
+        response.setHeader('content-security-policy', callbackCsp)
+        response.end(html)
+      } catch {
+        // 连接已断开时忽略。
+      }
+    }
+
+    function failureMessage(error: Error): string {
+      return error instanceof OidcError && error.code === 'REMOTE_OIDC_AUTHORIZATION_FAILED'
+        ? '授权未完成，请返回 dsh 重新发起登录。'
+        : '已收到授权，但 dsh 未能完成登录，请返回 dsh 重试。'
+    }
+
+    async function handleCallback(request: IncomingMessage, response: ServerResponse): Promise<void> {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
       if (url.pathname !== '/callback') {
         response.statusCode = 404
@@ -379,15 +407,21 @@ export function createOidcClient(deps: OidcDeps): OidcClient {
       } catch (err) {
         const error = asError(err)
         deps.log.warn(`OIDC 回调无效: ${error.message}`)
-        response.statusCode = 400
-        response.setHeader('content-type', 'text/plain; charset=utf-8')
-        response.end(error.message)
+        writePage(response, 400, renderCallbackPage({ ok: false, logoUrl }))
         return
       }
-      response.statusCode = 200
-      response.setHeader('content-type', 'text/html; charset=utf-8')
-      response.setHeader('cache-control', 'no-store')
-      response.end(CALLBACK_HTML)
+      try {
+        await waiting
+        writePage(response, 200, renderCallbackPage({ ok: true, logoUrl }))
+      } catch (err) {
+        writePage(response, 400, renderCallbackPage({ ok: false, logoUrl, message: failureMessage(asError(err)) }))
+      }
+    }
+
+    server = createServer((request, response) => {
+      void handleCallback(request, response).catch(() => {
+        response.destroy()
+      })
     })
 
     try {

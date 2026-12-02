@@ -1,26 +1,13 @@
 /**
- * `/remote` 命令注册与参数解析（契约 §6）：session / webui / stop / status /
- * approve / login / logout；所有结果统一为 `{ kind, text }`。
+ * `/remote` host 命令：开启/关闭当前会话远控，以及 status/approve/reset/
+ * login/logout。`/remote` 的裸调用等价于对当前 session 执行 `on`。
  */
 import type { Context } from '@deepseek-ai/cordis'
 
 import type { Logger } from './config.js'
+import type { RemoteCommandController, RemoteCommandResult } from './controller.js'
 
-export interface RemoteCommandResult {
-  kind: 'success' | 'error'
-  text: string
-}
-
-export interface RemoteCommandController {
-  session(sessionId: string, enabled: boolean): Promise<RemoteCommandResult>
-  webui(enabled: boolean): Promise<RemoteCommandResult>
-  stop(): Promise<RemoteCommandResult>
-  status(): Promise<RemoteCommandResult>
-  approve(safetyNumber: string): Promise<RemoteCommandResult>
-  reset(value: string): Promise<RemoteCommandResult>
-  login(callbackUrl?: string): Promise<RemoteCommandResult>
-  logout(): Promise<RemoteCommandResult>
-}
+export type { RemoteCommandController, RemoteCommandResult } from './controller.js'
 
 interface CommandInvocationLike {
   readonly agent?: { readonly id: unknown }
@@ -31,6 +18,7 @@ interface CommandInvocationLike {
 interface CommandDefinitionLike {
   name: string
   description: string
+  input?: { hint: string }
   handler(invocation: CommandInvocationLike): RemoteCommandResult | Promise<RemoteCommandResult>
 }
 
@@ -40,10 +28,9 @@ interface CommandsLike {
 
 const USAGE = [
   '用法：',
-  '/remote [session] [off|stop]  开启或关闭当前会话的加密远控',
-  '/remote webui [off|stop]      开启或关闭整机 WebUI 远控',
-  '/remote stop                  关闭全部远控并断开隧道',
+  '/remote [on|off]              开启或关闭当前会话的远控',
   '/remote status                查看登录、隧道、共享会话与安全码',
+  '/remote name [标题|reset]      查看或自定义宿主在小程序列表里的标题',
   '/remote approve <安全码>      批准首次连接的远控客户端',
   '/remote reset <clientId|安全码> 清理客户端密钥记录（小程序重装后重新配对）',
   '/remote login [callback-url]  OIDC 登录；无头环境粘贴回调 URL',
@@ -62,13 +49,6 @@ function parse(rawInput: string): { command: string; rest: string } {
     command: (match?.[1] ?? '').toLowerCase(),
     rest: (match?.[2] ?? '').trim(),
   }
-}
-
-function parseToggle(rest: string): boolean | undefined {
-  const value = rest.toLowerCase()
-  if (!value || value === 'on') return true
-  if (value === 'off' || value === 'stop') return false
-  return undefined
 }
 
 function sessionIdOf(invocation: CommandInvocationLike): string | undefined {
@@ -94,30 +74,32 @@ export function registerRemoteCommand(
     return () => undefined
   }
 
+  async function toggleCurrent(invocation: CommandInvocationLike, enabled: boolean): Promise<RemoteCommandResult> {
+    const sessionId = sessionIdOf(invocation)
+    if (!sessionId) return error('当前没有活动会话，无法开启会话远控。')
+    return controller.session(sessionId, enabled)
+  }
+
   return commands.register({
     name: 'remote',
-    description: '远程控制：session | webui | stop | status | approve | reset | login | logout',
+    description: '远程控制：共享当前会话、登录与配对',
+    // 声明 input 后客户端才会在空格处认领参数并交给 handler；缺省则整行按普通消息发送。
+    input: { hint: 'on | off | status | name | approve | reset | login | logout' },
     async handler(invocation) {
       const { command, rest } = parse(invocation.rawInput)
       try {
         switch (command) {
           case '':
-          case 'session': {
-            const sessionId = sessionIdOf(invocation)
-            if (!sessionId) return error('当前没有活动会话，无法开启会话远控。')
-            const enabled = parseToggle(rest)
-            if (enabled === undefined) return error(`未知的 session 参数：${rest}\n${USAGE}`)
-            return await controller.session(sessionId, enabled)
+            return await toggleCurrent(invocation, true)
+          case 'on':
+          case 'off': {
+            if (rest) return error(`未知的 ${command} 参数：${rest}\n${USAGE}`)
+            return await toggleCurrent(invocation, command === 'on')
           }
-          case 'webui': {
-            const enabled = parseToggle(rest)
-            if (enabled === undefined) return error(`未知的 webui 参数：${rest}\n${USAGE}`)
-            return await controller.webui(enabled)
-          }
-          case 'stop':
-            return await controller.stop()
           case 'status':
             return await controller.status()
+          case 'name':
+            return await controller.name(rest || undefined)
           case 'approve': {
             if (!rest) return error(`用法：/remote approve <安全码>\n${USAGE}`)
             return await controller.approve(rest)

@@ -1,6 +1,8 @@
 /**
  * 1-RTT X3DH 握手（契约 §2.3）：客户端（小程序）发起，节点（dsh）应答。
- * 双方用 4 个 DH 与 bundle 哈希派生根密钥，再分出方向链；签名覆盖 transcript。
+ * E2EE 的作用域是整个宿主：一次握手、一个棘轮、一个安全码对应一对
+ * 「节点身份 × 客户端身份」，与会话无关。双方用 4 个 DH 与 bundle 哈希
+ * 派生根密钥，再分出方向链；签名覆盖 transcript。
  */
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
@@ -22,9 +24,8 @@ import { safetyNumber } from './safety'
 
 export interface HandshakeInit {
   t: 'handshake.init'
-  v: 1
+  v: 2
   nodeId: string
-  sessionId: string
   clientId: string
   clientKey: DeviceKeyBundle
   ephemeralPub: string
@@ -33,9 +34,8 @@ export interface HandshakeInit {
 
 export interface HandshakeAck {
   t: 'handshake.ack'
-  v: 1
+  v: 2
   nodeId: string
-  sessionId: string
   clientId: string
   nodeKey: DeviceKeyBundle
   ephemeralPub: string
@@ -43,13 +43,18 @@ export interface HandshakeAck {
   safetyNumber: string
 }
 
-export type HandshakeErrorCode = 'IDENTITY_KEY_CHANGED' | 'INVALID_SIGNATURE' | 'UNSUPPORTED_VERSION'
+export type HandshakeErrorCode =
+  | 'IDENTITY_KEY_CHANGED'
+  | 'INVALID_SIGNATURE'
+  | 'UNSUPPORTED_VERSION'
+  /** 宿主在弹窗里明确拒绝了本次配对（不是验签失败）。 */
+  | 'REJECTED'
 
 export interface HandshakeErr {
   t: 'handshake.err'
-  v: 1
+  v: 2
   nodeId: string
-  sessionId: string
+  clientId: string
   code: HandshakeErrorCode
   message?: string
   peerKey?: DeviceKeyBundle
@@ -69,7 +74,6 @@ export class HandshakeError extends Error {
 
 export interface HandshakeSession {
   nodeId: string
-  sessionId: string
   clientId: string
   sendSenderId: string
   recvSenderId: string
@@ -81,7 +85,6 @@ export interface HandshakeSession {
 
 export interface ClientHandshakeContext {
   nodeId: string
-  sessionId: string
   clientId: string
   clientKey: DeviceKeyBundle
   nodeKey: DeviceKeyBundle
@@ -95,7 +98,6 @@ export interface ClientHandshakeContext {
 
 export interface CreateHandshakeInitOptions {
   nodeId: string
-  sessionId: string
   clientId: string
   identity: DeviceKeyMaterial
   nodeKey: DeviceKeyBundle
@@ -133,7 +135,7 @@ export interface CompleteHandshakeSuccess {
 
 export type CompleteHandshakeResult = CompleteHandshakeSuccess | HandshakeFailure
 
-const PROTOCOL_VERSION = 1
+const PROTOCOL_VERSION = 2
 const DH_KEY_LENGTH = 32
 const SIGNATURE_LENGTH = 64
 
@@ -197,20 +199,18 @@ function sessionSalt(clientBundleHash: string, nodeBundleHash: string): Uint8Arr
 
 function initSignaturePayload(input: {
   nodeId: string
-  sessionId: string
   clientId: string
   clientBundleHash: string
   nodeBundleHash: string
   ephemeralPub: string
 }): Uint8Array {
   return utf8Encode(
-    `gt-remote-x3dh-init-v1|${input.nodeId}|${input.sessionId}|${input.clientId}|${input.clientBundleHash}|${input.nodeBundleHash}|${input.ephemeralPub}`,
+    `gt-remote-x3dh-init-v2|${input.nodeId}|${input.clientId}|${input.clientBundleHash}|${input.nodeBundleHash}|${input.ephemeralPub}`,
   )
 }
 
 function ackSignaturePayload(input: {
   nodeId: string
-  sessionId: string
   clientId: string
   nodeBundleHash: string
   clientBundleHash: string
@@ -218,7 +218,7 @@ function ackSignaturePayload(input: {
   clientEphemeralPub: string
 }): Uint8Array {
   return utf8Encode(
-    `gt-remote-x3dh-ack-v1|${input.nodeId}|${input.sessionId}|${input.clientId}|${input.nodeBundleHash}|${input.clientBundleHash}|${input.nodeEphemeralPub}|${input.clientEphemeralPub}`,
+    `gt-remote-x3dh-ack-v2|${input.nodeId}|${input.clientId}|${input.nodeBundleHash}|${input.clientBundleHash}|${input.nodeEphemeralPub}|${input.clientEphemeralPub}`,
   )
 }
 
@@ -227,8 +227,8 @@ interface DirectionalChains {
   clientToNode: Uint8Array
 }
 
-function deriveChains(ikm: Uint8Array, salt: Uint8Array, nodeId: string, sessionId: string): DirectionalChains {
-  const root = hkdf(sha256, ikm, salt, utf8Encode(`gt-remote-x3dh-v1|${nodeId}|${sessionId}`), 32)
+function deriveChains(ikm: Uint8Array, salt: Uint8Array, nodeId: string): DirectionalChains {
+  const root = hkdf(sha256, ikm, salt, utf8Encode(`gt-remote-x3dh-v2|${nodeId}`), 32)
   return {
     nodeToClient: hkdf(sha256, root, undefined, utf8Encode('gt-remote-chain-v1|n2c'), 32),
     clientToNode: hkdf(sha256, root, undefined, utf8Encode('gt-remote-chain-v1|c2n'), 32),
@@ -237,7 +237,6 @@ function deriveChains(ikm: Uint8Array, salt: Uint8Array, nodeId: string, session
 
 function buildSession(input: {
   nodeId: string
-  sessionId: string
   clientId: string
   role: 'node' | 'client'
   clientBundleHash: string
@@ -247,7 +246,6 @@ function buildSession(input: {
   const fromNode = input.role === 'node'
   return {
     nodeId: input.nodeId,
-    sessionId: input.sessionId,
     clientId: input.clientId,
     sendSenderId: fromNode ? input.nodeId : input.clientId,
     recvSenderId: fromNode ? input.clientId : input.nodeId,
@@ -260,12 +258,12 @@ function buildSession(input: {
 
 function failure(
   nodeId: string,
-  sessionId: string,
+  clientId: string,
   code: HandshakeErrorCode,
   message: string,
   peerKey?: DeviceKeyBundle,
 ): HandshakeFailure {
-  const error: HandshakeErr = { t: 'handshake.err', v: PROTOCOL_VERSION, nodeId, sessionId, code, message }
+  const error: HandshakeErr = { t: 'handshake.err', v: PROTOCOL_VERSION, nodeId, clientId, code, message }
   if (peerKey) error.peerKey = peerKey
   return { ok: false, error }
 }
@@ -275,7 +273,6 @@ export function createHandshakeInit(options: CreateHandshakeInitOptions): {
   context: ClientHandshakeContext
 } {
   const nodeId = assertIdentifier(options.nodeId, 'nodeId')
-  const sessionId = assertIdentifier(options.sessionId, 'sessionId')
   const clientId = assertIdentifier(options.clientId, 'clientId')
   const { privateKeys } = decodeLocalIdentity(options.identity)
   if (!verifyDeviceBundle(options.nodeKey)) {
@@ -296,7 +293,6 @@ export function createHandshakeInit(options: CreateHandshakeInitOptions): {
   const signature = ed25519.sign(
     initSignaturePayload({
       nodeId,
-      sessionId,
       clientId,
       clientBundleHash,
       nodeBundleHash,
@@ -310,7 +306,6 @@ export function createHandshakeInit(options: CreateHandshakeInitOptions): {
       t: 'handshake.init',
       v: PROTOCOL_VERSION,
       nodeId,
-      sessionId,
       clientId,
       clientKey: options.identity.bundle,
       ephemeralPub,
@@ -318,7 +313,6 @@ export function createHandshakeInit(options: CreateHandshakeInitOptions): {
     },
     context: {
       nodeId,
-      sessionId,
       clientId,
       clientKey: options.identity.bundle,
       nodeKey: options.nodeKey,
@@ -335,11 +329,9 @@ export function createHandshakeInit(options: CreateHandshakeInitOptions): {
 export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): AcceptHandshakeResult {
   const nodeId = assertIdentifier(options.nodeId, 'nodeId')
   const init = options.init as HandshakeInit | undefined
-  const initSessionId = readString(init?.sessionId)
-  const initClientId = readString(init?.clientId)
-  const sessionId = initSessionId ?? ''
+  const initClientId = readString(init?.clientId) ?? ''
   const fail = (code: HandshakeErrorCode, message: string, peerKey?: DeviceKeyBundle) =>
-    failure(nodeId, sessionId, code, message, peerKey)
+    failure(nodeId, initClientId, code, message, peerKey)
 
   if (!init || (init as { t?: unknown }).t !== 'handshake.init') {
     return fail('UNSUPPORTED_VERSION', 'expected handshake.init')
@@ -349,8 +341,8 @@ export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): Accept
     return fail('UNSUPPORTED_VERSION', `unsupported handshake version ${String((init as { v?: unknown }).v)}`)
   }
   if (init.nodeId !== nodeId) return fail('INVALID_SIGNATURE', 'handshake nodeId does not match this node')
-  if (!initSessionId || !initClientId || initSessionId.includes('|') || initClientId.includes('|')) {
-    return fail('INVALID_SIGNATURE', 'missing or invalid sessionId/clientId')
+  if (!initClientId || initClientId.includes('|')) {
+    return fail('INVALID_SIGNATURE', 'missing or invalid clientId')
   }
   if (!verifyDeviceBundle(init.clientKey)) return fail('INVALID_SIGNATURE', 'invalid client key bundle')
 
@@ -368,7 +360,6 @@ export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): Accept
   const nodeBundleHash = bundleHash(options.identity.bundle)
   const signed = initSignaturePayload({
     nodeId,
-    sessionId: initSessionId,
     clientId: initClientId,
     clientBundleHash,
     nodeBundleHash,
@@ -396,15 +387,9 @@ export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): Accept
     return fail('INVALID_SIGNATURE', 'invalid X25519 public key')
   }
 
-  const chains = deriveChains(
-    concatBytes(dh1, dh2, dh3, dh4),
-    sessionSalt(clientBundleHash, nodeBundleHash),
-    nodeId,
-    initSessionId,
-  )
+  const chains = deriveChains(concatBytes(dh1, dh2, dh3, dh4), sessionSalt(clientBundleHash, nodeBundleHash), nodeId)
   const session = buildSession({
     nodeId,
-    sessionId: initSessionId,
     clientId: initClientId,
     role: 'node',
     clientBundleHash,
@@ -414,7 +399,6 @@ export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): Accept
   const signatureAck = ed25519.sign(
     ackSignaturePayload({
       nodeId,
-      sessionId: initSessionId,
       clientId: initClientId,
       nodeBundleHash,
       clientBundleHash,
@@ -427,7 +411,6 @@ export function acceptHandshakeInit(options: AcceptHandshakeInitOptions): Accept
     t: 'handshake.ack',
     v: PROTOCOL_VERSION,
     nodeId,
-    sessionId: initSessionId,
     clientId: initClientId,
     nodeKey: options.identity.bundle,
     ephemeralPub: base64UrlEncode(nodeEphemeralPub),
@@ -442,7 +425,7 @@ export function completeHandshake(
   ack: HandshakeAck,
 ): CompleteHandshakeResult {
   const fail = (code: HandshakeErrorCode, message: string, peerKey?: DeviceKeyBundle) =>
-    failure(context.nodeId, context.sessionId, code, message, peerKey)
+    failure(context.nodeId, context.clientId, code, message, peerKey)
 
   if (!context || !(context.ikDhPriv instanceof Uint8Array) || context.ikDhPriv.length !== DH_KEY_LENGTH) {
     throw new HandshakeError('INVALID_SIGNATURE', 'handshake context is missing the client identity DH key')
@@ -458,8 +441,8 @@ export function completeHandshake(
   if ((ack as { v?: unknown }).v !== PROTOCOL_VERSION) {
     return fail('UNSUPPORTED_VERSION', `unsupported handshake version ${String((ack as { v?: unknown }).v)}`)
   }
-  if (ack.nodeId !== context.nodeId || ack.sessionId !== context.sessionId || ack.clientId !== context.clientId) {
-    return fail('INVALID_SIGNATURE', 'handshake ack transcript does not match this session')
+  if (ack.nodeId !== context.nodeId || ack.clientId !== context.clientId) {
+    return fail('INVALID_SIGNATURE', 'handshake ack transcript does not match this client')
   }
   if (!verifyDeviceBundle(ack.nodeKey)) return fail('INVALID_SIGNATURE', 'invalid node key bundle')
   if (ack.nodeKey.keyId !== context.nodeId) {
@@ -481,7 +464,6 @@ export function completeHandshake(
   const nodeBundle = decodeDeviceBundle(ack.nodeKey)
   const signed = ackSignaturePayload({
     nodeId: context.nodeId,
-    sessionId: context.sessionId,
     clientId: context.clientId,
     nodeBundleHash,
     clientBundleHash: context.clientBundleHash,
@@ -512,11 +494,9 @@ export function completeHandshake(
     concatBytes(dh1, dh2, dh3, dh4),
     sessionSalt(context.clientBundleHash, nodeBundleHash),
     context.nodeId,
-    context.sessionId,
   )
   const session = buildSession({
     nodeId: context.nodeId,
-    sessionId: context.sessionId,
     clientId: context.clientId,
     role: 'client',
     clientBundleHash: context.clientBundleHash,

@@ -17,7 +17,6 @@ function chainKey(fill: number): Uint8Array {
 function options(overrides: Partial<RatchetOptions> = {}): RatchetOptions {
   return {
     nodeId: 'node-1',
-    sessionId: 'session-1',
     senderId: 'client-1',
     peerSenderId: 'node-1',
     sendChainKey: chainKey(1),
@@ -108,11 +107,10 @@ describe('ratchet authentication', () => {
     expect(utf8Decode(node.decrypt(frame))).toBe('seq-bound')
   })
 
-  it('binds AAD to nodeId, sessionId and senderId', () => {
+  it('binds AAD to nodeId and senderId', () => {
     const frame = pair().client.encrypt('bound')
     const variants: RatchetOptions[] = [
       options({ senderId: 'node-1', peerSenderId: 'client-9', sendChainKey: chainKey(2), recvChainKey: chainKey(1) }),
-      options({ sessionId: 'session-2', senderId: 'node-1', peerSenderId: 'client-1', sendChainKey: chainKey(2), recvChainKey: chainKey(1) }),
       options({ nodeId: 'node-2', senderId: 'node-2', peerSenderId: 'client-1', sendChainKey: chainKey(2), recvChainKey: chainKey(1) }),
     ]
     for (const variant of variants) {
@@ -203,7 +201,7 @@ describe('ratchet frame validation', () => {
 
   it('validates configuration', () => {
     expect(() => createRatchet(options({ nodeId: '' }))).toThrow(RatchetError)
-    expect(() => createRatchet(options({ sessionId: 'a|b' }))).toThrow(RatchetError)
+    expect(() => createRatchet(options({ nodeId: 'a|b' }))).toThrow(RatchetError)
     expect(() => createRatchet(options({ sendChainKey: new Uint8Array(31) }))).toThrow(RatchetError)
     expect(() => createRatchet(options({ recvChainKey: 'not-bytes' as unknown as Uint8Array }))).toThrow(
       RatchetError,

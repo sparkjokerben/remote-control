@@ -34,6 +34,8 @@ export interface DeviceIdentity {
 export interface PersistedState {
   grant?: Grant
   identity?: DeviceIdentity
+  /** 用户自定义的宿主显示名；缺省用配置里的 nodeName。 */
+  nodeName?: string
   pins: Record<string, string>
 }
 
@@ -41,6 +43,7 @@ export interface CredentialStore {
   load(): Promise<PersistedState>
   saveGrant(grant: Grant): Promise<void>
   saveIdentity(identity: DeviceIdentity): Promise<void>
+  saveNodeName(nodeName: string | undefined): Promise<void>
   setPin(peerId: string, hash: string): Promise<void>
   clearPin(peerId: string): Promise<void>
   clear(): Promise<void>
@@ -127,6 +130,14 @@ function parseIdentity(value: unknown): DeviceIdentity | undefined {
   }
 }
 
+function parseNodeName(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !value.trim()) {
+    throw corrupt('credential field nodeName must be a non-empty string')
+  }
+  return value.trim()
+}
+
 function parseState(value: unknown): PersistedState {
   if (!isDict(value)) throw corrupt('credential document must be a JSON object')
   const pins: Record<string, string> = {}
@@ -137,11 +148,14 @@ function parseState(value: unknown): PersistedState {
       pins[peerId] = hash
     }
   }
-  return {
+  const state: PersistedState = {
     grant: parseGrant(value.grant),
     identity: parseIdentity(value.identity),
     pins,
   }
+  const nodeName = parseNodeName(value.nodeName)
+  if (nodeName !== undefined) state.nodeName = nodeName
+  return state
 }
 
 function parseRecord(record: unknown): PersistedState {
@@ -192,6 +206,13 @@ function providerStore(provider: CredentialProviderLike, log: Logger): Credentia
     async saveIdentity(identity) {
       await mutate((state) => {
         state.identity = clone(identity)
+      })
+    },
+    async saveNodeName(nodeName) {
+      const text = nodeName?.trim()
+      await mutate((state) => {
+        if (text) state.nodeName = text
+        else delete state.nodeName
       })
     },
     async setPin(peerId, hash) {
@@ -281,6 +302,13 @@ function fileStore(log: Logger): CredentialStore {
     async saveIdentity(identity) {
       await mutate((state) => {
         state.identity = clone(identity)
+      })
+    },
+    async saveNodeName(nodeName) {
+      const text = nodeName?.trim()
+      await mutate((state) => {
+        if (text) state.nodeName = text
+        else delete state.nodeName
       })
     },
     async setPin(peerId, hash) {
