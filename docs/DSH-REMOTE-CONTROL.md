@@ -18,7 +18,7 @@
 
 **E2EE 的单位是宿主**：X3DH 握手、对称棘轮、20 位安全码与 TOFU 审批都对应一对「节点身份 × 客户端身份」，与会话无关；同一客户端访问该宿主的所有共享会话只配对一次。
 
-**远控配额的单位是会话**：档位远控配额按账号内所有在线宿主的**已开始使用**的共享会话合计计数（不是宿主数）；空白会话不占额度。校验以 BFF 为准，客户端插件无法绕过。配额已满时，远端可创建/保留空白会话，但首次发送消息会被宿主侧拒绝并提示，避免 `state.sync` 被 BFF 以 4403 关闭。
+**远控配额分节点与会话两个维度**：宿主节点数按账号内全部在线宿主计数（包括 0 个共享会话的宿主），共享会话数只统计**已开始使用**的非空白会话；两者都是档位 feature，任一项超限都由 BFF 强制。校验以 BFF 为准，客户端插件无法绕过。会话配额已满时，远端可创建/保留空白会话，但首次发送消息会被宿主侧拒绝并提示，避免 `state.sync` 被 BFF 以 4403 关闭。
 
 ## 2. E2EE 规格（`@gooftoken/remote-control/crypto`）
 
@@ -152,7 +152,7 @@ type EncryptedNodeMessage =
 
 `SessionSummary = { sessionId, title, cwd, status: 'running'|'idle', blank?: boolean }`，**只包含已共享 session**；`blank: true` 表示尚未发送首条消息，不计配额。登录后隧道即在线，`sessions` 可为空数组（表示暂无共享会话）。`e2ee` 表示宿主是否启用 WebUI 数据面 E2EE；小程序据此决定打开 WebUI 前是否握手取 key。删除 `webUiEnabled`；`sessions`/`publicKey` 保留。`e2ee.msg` / `e2ee.env` 的 `sessionId` 变为可选提示字段（不再参与路由与密钥作用域）。
 
-**服务端会话配额校验**：BFF 在 `hello` 与 `state.sync` 时按账号校验 `已用会话（排除本节点旧值） + 本次非空白 sessions > maxSessions`；空白会话不计数。超限时拒绝该次连接或该次更新（`state.sync` 整体不生效），并以 WS close `4403`（reason 含 `session quota exceeded`）关闭隧道；订阅复核降档时按 nodeId 顺序贪心保留并关闭多余节点。校验在 Hub 锁内完成，旧版或改版插件都无法让账号超出配额；插件侧的配额接口只是预检查。
+**服务端配额校验**：BFF 在 `hello` 时按账号校验节点数 `已用节点（排除同 nodeId 旧连接）+ 1 > maxNodes`，超限直接以 WS close `4403`（reason `node quota exceeded`）拒绝连接；会话数在 `hello` 与 `state.sync` 时校验 `已用会话（排除本节点旧值） + 本次非空白 sessions > maxSessions`，超限拒绝该次连接或该次更新（`state.sync` 整体不生效），reason 含 `session quota exceeded`。空白会话不计会话数，但宿主始终占节点数。订阅复核降档时按 nodeId 顺序贪心保留并关闭多余节点。校验在 Hub 锁内完成，旧版或改版插件都无法让账号超出配额；插件侧的配额接口只是预检查。
 
 ### 3.2 二进制帧（仅 WebUI 数据面）
 
@@ -162,7 +162,7 @@ type EncryptedNodeMessage =
 
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `GET /mp/dsh/overview` | 小程序 JWT | 返回 `nodes[]`、档位 `max_sessions`/`used_sessions`、配额、提醒模板、安装命令；节点为 `{nodeId,hostname,platform,publicKey,sessions,e2ee}`，**无 `webUiEnabled`** |
+| `GET /mp/dsh/overview` | 小程序 JWT | 返回 `nodes[]`、档位 `max_nodes`/`used_nodes`、`max_sessions`/`used_sessions`、配额、提醒模板、安装命令；节点为 `{nodeId,hostname,platform,publicKey,sessions,e2ee}`，**无 `webUiEnabled`** |
 | `POST /mp/dsh/e2ee-keys` | JWT + 远控档位 | 上报小程序设备公钥包（E2EE 保留） |
 | `POST /mp/dsh/subscribe-quota` | JWT + 远控档位 | 订阅消息配额 +1 |
 | `POST /mp/dsh/ws-ticket` | JWT + 远控档位 | 30 秒一次性小程序 WS 票据 |
@@ -170,7 +170,7 @@ type EncryptedNodeMessage =
 | `POST /mp/dsh/nodes/:nodeId/webui/launch` | JWT + 远控档位 | body `{sessionId?}`；不要求共享会话；`sessionId` 可选，显式传入时必须是共享会话；省略时初始会话取第一个共享会话，无共享会话时不带 `&session=` |
 | `GET /dsh/:nodeId/*`（含 WSS） | `goof_dsh_sess` Cookie 或 `?ticket=` | WebUI 全量反向代理：HTML/JS/CSS、REST、WS、二进制 |
 | `GET /dsh-tunnel/connect` | 插件 `at_` + 子协议 v2 | 插件隧道 |
-| `GET /dsh-tunnel/quota` | 插件 `at_` | 返回 `tier_code`、`max_sessions`、`used_sessions`；插件在 `/remote on` 前调用，仅作预检查（服务端在隧道 hello/state.sync 强制） |
+| `GET /dsh-tunnel/quota` | 插件 `at_` | 返回 `tier_code`、`max_nodes`/`used_nodes`、`max_sessions`/`used_sessions`；插件在 `/remote on` 前调用，仅作预检查（服务端在隧道 hello/state.sync 强制） |
 | `GET /<微信校验文件名>` | 无 | 微信业务域名校验文件；按完整文件名匹配 |
 
 Cookie：`goof_dsh_sess`，`Path=/dsh/<nodeId>/; HttpOnly; Secure; SameSite=Lax; Max-Age=7200`。launch ticket 60 秒一次性；WS ticket 30 秒一次性。BFF 为单实例内存 Hub/Ticket。
@@ -193,7 +193,7 @@ Cookie：`goof_dsh_sess`，`Path=/dsh/<nodeId>/; HttpOnly; Secure; SameSite=Lax;
 - 远端空白会话首发前查询账号配额：配额已满时拒绝 `/api/session/prompt`（RPC 返回 `REMOTE_QUOTA_EXCEEDED`），请求不会到达宿主，会话保持空白且不占额度；已开始会话继续发送不受影响。查询失败按放行处理，最终仍由 BFF 校验。
 - 宿主 WebUI 插件图变化（启用/禁用或重载 UI 插件）时，客户端插件在 `/plugins/events` 收到新的 graph rev 后整页重载 WebUI，让新插件立即生效；首帧为连接时的当前图，不会循环刷新。
 - 任一 session 开启时若无凭据自动发起 OIDC 登录；登录成功后恢复待开启的 session。
-- 开启前调用 `GET /dsh-tunnel/quota`：账号已用共享会话（所有在线宿主合计）达到档位 `max_sessions` 时，`/remote on` 拒绝并提示；`status` 显示已用/上限。该预检查只为即时提示，配额以 BFF 在 `hello`/`state.sync` 的校验为准；超限的宿主/状态更新会被 4403 关闭。
+- 开启前调用 `GET /dsh-tunnel/quota`：账号已用共享会话（所有在线宿主合计）达到档位 `max_sessions` 时，`/remote on` 拒绝并提示；`status` 显示已用/上限。节点数超限不预检，由隧道连接阶段的 4403 拒绝。该预检查只为即时提示，配额以 BFF 在 `hello`/`state.sync` 的校验为准；超限的宿主/状态更新会被 4403 关闭。
 - `notify-bridge` 监听 `approval/request`、`user-questions/request`（`prepend:true`）与 `session/event` 的 `turn/end`；仅共享 session 触发；`next()` 正常放行，settle/abort 时发送 `notify.cancel`。通知的「事件名称」取会话标题（取不到回退「远控会话」），「事件情况」取动作摘要。
 - WebUI 代理按 §6.1；可选 E2EE 按 §6.2。
 

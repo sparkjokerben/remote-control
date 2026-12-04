@@ -1,6 +1,6 @@
 {
   "name": "@gooftoken/remote-control",
-  "version": "1.2.2",
+  "version": "1.2.4",
   "description": "DeepSeek Harness WebUI remote control via a session-scoped relay proxy, with optional end-to-end encrypted HTTP/WS payloads.",
   "license": "MIT",
   "type": "module",
